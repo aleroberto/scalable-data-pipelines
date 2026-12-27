@@ -1,107 +1,118 @@
 # Scalable Data Pipelines
 
-Estudo de arquitetura para pipelines de dados escaláveis, com foco em decisões de engenharia, confiabilidade operacional e evolução incremental.
+Estudo prático de engenharia de dados: arquitetura documentada e uma implementação local executável de pipeline batch incremental.
 
-> **Status:** documentação de arquitetura. Este repositório ainda não contém uma implementação executável do pipeline descrito.
+> **Status:** referência local funcional em Python, com dados sintéticos e testes automatizados. Não é uma plataforma distribuída nem uma implantação em cloud.
 
-## Objetivo
+## O que existe no repositório
 
-Documentar uma arquitetura de referência que possa ser validada por etapas, sem confundir serviços planejados com componentes já implantados. O desenho considera fontes heterogêneas, ingestão batch e orientada a eventos, processamento distribuído, armazenamento analítico e consumo.
+- Pipeline executável **Bronze → Silver → Gold**.
+- Bronze imutável por hash do conteúdo do lote.
+- Validação e normalização de registros, com quarentena para entradas inválidas.
+- Merge incremental por chave de negócio e timestamp de atualização.
+- Agregação Gold por data e status.
+- Testes de idempotência, atualização incremental e quarentena.
+- CI com execução dos testes e do exemplo.
 
-## Escopo e limites
+## Executar localmente
 
-- **Implementado neste repositório:** documentação, diagramas em Mermaid e registros de decisão.
-- **Não implementado:** conectores reais, jobs Spark, tópicos Kafka, DAGs Airflow, infraestrutura cloud, catálogo e dashboards.
-- **Como validar:** usar os documentos como especificação para um PoC; cada componente só deve ser marcado como implementado após existir código, teste e instrução de execução.
+Requer Python 3.11 ou superior.
 
-## Arquitetura de referência
+```bash
+python -m venv .venv
+source .venv/bin/activate
+# No Windows PowerShell: .venv\Scripts\Activate.ps1
+
+python -m pip install -e ".[dev]"
+python -m pytest -q
+python src/pipeline.py --source data/input/events.csv --output data/output
+```
+
+O pipeline imprime um resumo JSON com o hash do lote, contagens e caminhos de saída. Os resultados são gravados em:
+
+```text
+data/output/
+├── bronze/       # um arquivo JSONL por conteúdo de lote
+├── silver/       # estado consolidado por event_id
+├── quarantine/   # registros inválidos, identificados por lote
+└── gold/         # agregação diária por status
+```
+
+Para observar o comportamento incremental, altere uma linha do CSV de exemplo mantendo o mesmo `event_id` e avance `updated_at`. Execute novamente: a versão mais recente deve prevalecer na Silver. Repetir exatamente o mesmo arquivo não cria um segundo arquivo Bronze nem duplica registros Silver.
+
+## Contrato de entrada
+
+O CSV exige as colunas:
+
+| Campo | Regra |
+|---|---|
+| `event_id` | Chave de negócio não vazia |
+| `customer_id` | Identificador não vazio |
+| `event_date` | Data ISO `YYYY-MM-DD` |
+| `amount` | Decimal finito e não negativo |
+| `status` | `approved`, `pending` ou `cancelled` |
+| `updated_at` | Timestamp ISO com timezone |
+
+Registros inválidos são isolados em quarentena com número da linha, motivo e conteúdo original. Colunas obrigatórias ausentes impedem a execução, pois representam quebra do contrato do arquivo.
+
+## Arquitetura
 
 ```mermaid
 flowchart LR
-    A[APIs / arquivos / bancos] --> B[Ingestão]
-    E[Eventos] --> F[Mensageria]
-    B --> C[Landing / Bronze]
-    F --> C
-    C --> D[Validação de contrato]
-    D --> G[Processamento Spark]
-    G --> H[Silver]
-    H --> I[Gold / produtos de dados]
-    I --> J[SQL / BI / ML]
-    K[Orquestração] -.coordena.-> B
-    K -.coordena.-> G
-    L[Catálogo, lineage e qualidade] -.governa.-> C
-    L -.governa.-> H
-    L -.governa.-> I
-    M[Logs, métricas e alertas] -.observa.-> K
-    M -.observa.-> G
+    A[CSV de origem] --> B[Leitura e hash do lote]
+    B --> C[Bronze JSONL imutável]
+    B --> D[Validação e normalização]
+    D -->|válidos| E[Merge incremental]
+    D -->|inválidos| Q[Quarentena]
+    E --> F[Silver por event_id]
+    F --> G[Agregação diária]
+    G --> H[Gold CSV]
 ```
 
-O diagrama é conceitual. Não representa uma implantação existente nem exige que todas as tecnologias sejam adotadas simultaneamente.
+A implementação está deliberadamente desacoplada de Spark, Airflow e Kafka. A arquitetura conceitual para evolução distribuída permanece em [docs/architecture.md](docs/architecture.md).
 
-## Decisões que precisam ser tomadas
+## Decisões e limites conhecidos
 
-| Tema | Decisão inicial | Quando reconsiderar |
-|---|---|---|
-| Batch ou streaming | Batch para cargas periódicas; eventos apenas quando latência de negócio justificar | SLA incompatível com batch |
-| Formato | Parquet para dados analíticos; formato transacional quando houver necessidade de update/merge | Concorrência, evolução de schema e transações |
-| Processamento | Spark quando volume/complexidade justificar processamento distribuído | Dados cabem com folga em processamento local |
-| Orquestração | Airflow para dependências, retries e backfills entre tarefas | Fluxo simples que não exige scheduler externo |
-| Mensageria | Kafka para eventos duráveis e múltiplos consumidores | Baixo volume ou integração simples |
-| Catálogo | Catálogo central com ownership, schema e lineage | Crescimento de domínios e consumidores |
-| Segurança | Identidade de workload, menor privilégio e segredos fora do código | Sempre revisar conforme ambiente |
+- O hash SHA-256 do arquivo identifica um lote pelo conteúdo; não é uma chave de negócio.
+- A Silver usa `event_id` e mantém o registro com maior `updated_at`.
+- O checkpoint é implícito no estado persistido da Silver; a gravação é feita por substituição atômica de arquivo.
+- A implementação local reescreve a Silver completa a cada execução e não suporta escritores concorrentes.
+- Bronze guarda o conteúdo bruto e metadados de ingestão; a quarentena é separada por lote.
+- Não há transação distribuída, schema registry, catálogo, lineage externo, streaming ou benchmark de escala.
 
-## Confiabilidade operacional
-
-A arquitetura deve tratar explicitamente:
-
-1. **Idempotência:** reexecutar a mesma janela não pode duplicar ou corromper o destino.
-2. **Checkpoint:** avançar somente depois da persistência confirmada.
-3. **Late-arriving data:** definir janela de correção e política de atualização.
-4. **Schema evolution:** compatibilidade, versionamento e rejeição controlada.
-5. **Quarentena:** separar registros inválidos sem perder rastreabilidade.
-6. **Backfill:** permitir reprocessar períodos com parâmetros explícitos.
-7. **Observabilidade:** registrar run ID, origem, janela, contagens, duração, erros e estado final.
-8. **SLO:** medir frescor, completude e taxa de falha, não apenas disponibilidade da infraestrutura.
-
-## Plano de validação sugerido
-
-- [ ] **Etapa 1 — PoC local:** arquivos sintéticos, validação de schema e persistência Bronze.
-- [ ] **Etapa 2 — Transformação:** Spark, Silver, deduplicação e testes de qualidade.
-- [ ] **Etapa 3 — Reprocessamento:** checkpoint, idempotência e backfill.
-- [ ] **Etapa 4 — Orquestração:** DAG com retries, dependências e alertas.
-- [ ] **Etapa 5 — Escala:** benchmark com volume controlado e comparação de custo/tempo.
-- [ ] **Etapa 6 — Governança:** catálogo, lineage, ownership e controle de acesso.
+Esses limites são intencionais: primeiro validar semântica e repetibilidade; depois medir e decidir quais componentes distribuídos são necessários.
 
 ## Estrutura
 
 ```text
 .
-├── README.md
-└── docs/
-    ├── architecture.md
-    └── decisions/
-        └── 0001-batch-first.md
+├── data/input/events.csv
+├── docs/
+│   ├── architecture.md
+│   └── decisions/
+│       ├── 0001-batch-first.md
+│       └── 0002-local-reference-implementation.md
+├── src/pipeline.py
+├── tests/test_pipeline.py
+├── .github/workflows/ci.yml
+├── pyproject.toml
+└── README.md
 ```
 
-## Como contribuir
+## Próximas evoluções orientadas por evidência
 
-Ao adicionar uma implementação, inclua:
+1. Formalizar contrato versionado e política de schema evolution.
+2. Persistir estado/checkpoint separado e testar recuperação após falha em cada etapa.
+3. Medir tempo e memória com volumes crescentes.
+4. Avaliar Spark quando o processamento local deixar de atender aos limites medidos.
+5. Introduzir orquestração quando houver múltiplos jobs, dependências e janelas.
+6. Considerar mensageria somente diante de requisito real de latência e múltiplos consumidores.
 
-- código executável e dados sintéticos;
-- instruções de ambiente e execução;
-- testes automatizados;
-- diagrama atualizado;
-- limitações e decisões registradas;
-- evidência do que foi realmente executado.
+## Referências
 
-## Referências técnicas
-
+- [Python — csv](https://docs.python.org/3/library/csv.html)
+- [Python — decimal](https://docs.python.org/3/library/decimal.html)
 - [Apache Spark](https://spark.apache.org/docs/latest/)
 - [Apache Airflow](https://airflow.apache.org/docs/)
 - [Apache Kafka](https://kafka.apache.org/documentation/)
 - [Delta Lake](https://docs.delta.io/)
-- [Designing Data-Intensive Applications](https://dataintensive.net/)
-
----
-
-Este repositório é um estudo técnico independente. Tecnologias citadas no desenho são alternativas arquiteturais, não uma declaração de uso em produção.
