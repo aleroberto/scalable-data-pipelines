@@ -1,388 +1,107 @@
-# Engenharia de Dados: Arquitetura e Desenvolvimento de Pipelines Escaláveis com Python
+# Scalable Data Pipelines
 
-> Trabalho desenvolvido com foco em Engenharia de Dados, apresentando uma arquitetura moderna para construção de pipelines de dados escaláveis utilizando Python, PySpark, Apache Spark, Data Lakehouse e serviços em nuvem.
+Estudo de arquitetura para pipelines de dados escaláveis, com foco em decisões de engenharia, confiabilidade operacional e evolução incremental.
 
----
+> **Status:** documentação de arquitetura. Este repositório ainda não contém uma implementação executável do pipeline descrito.
 
-## Sobre o Projeto
+## Objetivo
 
-Este projeto apresenta uma proposta de arquitetura para Engenharia de Dados baseada em boas práticas utilizadas em ambientes corporativos de grande porte.
+Documentar uma arquitetura de referência que possa ser validada por etapas, sem confundir serviços planejados com componentes já implantados. O desenho considera fontes heterogêneas, ingestão batch e orientada a eventos, processamento distribuído, armazenamento analítico e consumo.
 
-O trabalho aborda todas as etapas do ciclo de vida dos dados, desde a ingestão até a disponibilização para ferramentas analíticas, utilizando conceitos modernos de Data Lakehouse, processamento distribuído, governança e observabilidade.
+## Escopo e limites
 
-Além da documentação acadêmica, este repositório tem como objetivo servir como material de estudo e referência para profissionais e estudantes interessados em Engenharia de Dados.
+- **Implementado neste repositório:** documentação, diagramas em Mermaid e registros de decisão.
+- **Não implementado:** conectores reais, jobs Spark, tópicos Kafka, DAGs Airflow, infraestrutura cloud, catálogo e dashboards.
+- **Como validar:** usar os documentos como especificação para um PoC; cada componente só deve ser marcado como implementado após existir código, teste e instrução de execução.
 
----
+## Arquitetura de referência
 
-## Objetivos
+```mermaid
+flowchart LR
+    A[APIs / arquivos / bancos] --> B[Ingestão]
+    E[Eventos] --> F[Mensageria]
+    B --> C[Landing / Bronze]
+    F --> C
+    C --> D[Validação de contrato]
+    D --> G[Processamento Spark]
+    G --> H[Silver]
+    H --> I[Gold / produtos de dados]
+    I --> J[SQL / BI / ML]
+    K[Orquestração] -.coordena.-> B
+    K -.coordena.-> G
+    L[Catálogo, lineage e qualidade] -.governa.-> C
+    L -.governa.-> H
+    L -.governa.-> I
+    M[Logs, métricas e alertas] -.observa.-> K
+    M -.observa.-> G
+```
 
-- Construir pipelines de dados escaláveis
-- Automatizar processos de ingestão de dados
-- Validar contratos de dados utilizando Pydantic
-- Processar grandes volumes de dados com PySpark
-- Organizar dados utilizando arquitetura Data Lakehouse
-- Demonstrar boas práticas de governança de dados
-- Implementar estratégias de monitoramento e observabilidade
-- Disponibilizar dados para consumo analítico
+O diagrama é conceitual. Não representa uma implantação existente nem exige que todas as tecnologias sejam adotadas simultaneamente.
 
----
+## Decisões que precisam ser tomadas
 
-## Arquitetura da Solução
+| Tema | Decisão inicial | Quando reconsiderar |
+|---|---|---|
+| Batch ou streaming | Batch para cargas periódicas; eventos apenas quando latência de negócio justificar | SLA incompatível com batch |
+| Formato | Parquet para dados analíticos; formato transacional quando houver necessidade de update/merge | Concorrência, evolução de schema e transações |
+| Processamento | Spark quando volume/complexidade justificar processamento distribuído | Dados cabem com folga em processamento local |
+| Orquestração | Airflow para dependências, retries e backfills entre tarefas | Fluxo simples que não exige scheduler externo |
+| Mensageria | Kafka para eventos duráveis e múltiplos consumidores | Baixo volume ou integração simples |
+| Catálogo | Catálogo central com ownership, schema e lineage | Crescimento de domínios e consumidores |
+| Segurança | Identidade de workload, menor privilégio e segredos fora do código | Sempre revisar conforme ambiente |
 
-O pipeline proposto segue uma arquitetura moderna baseada em Data Lakehouse.
+## Confiabilidade operacional
+
+A arquitetura deve tratar explicitamente:
+
+1. **Idempotência:** reexecutar a mesma janela não pode duplicar ou corromper o destino.
+2. **Checkpoint:** avançar somente depois da persistência confirmada.
+3. **Late-arriving data:** definir janela de correção e política de atualização.
+4. **Schema evolution:** compatibilidade, versionamento e rejeição controlada.
+5. **Quarentena:** separar registros inválidos sem perder rastreabilidade.
+6. **Backfill:** permitir reprocessar períodos com parâmetros explícitos.
+7. **Observabilidade:** registrar run ID, origem, janela, contagens, duração, erros e estado final.
+8. **SLO:** medir frescor, completude e taxa de falha, não apenas disponibilidade da infraestrutura.
+
+## Plano de validação sugerido
+
+- [ ] **Etapa 1 — PoC local:** arquivos sintéticos, validação de schema e persistência Bronze.
+- [ ] **Etapa 2 — Transformação:** Spark, Silver, deduplicação e testes de qualidade.
+- [ ] **Etapa 3 — Reprocessamento:** checkpoint, idempotência e backfill.
+- [ ] **Etapa 4 — Orquestração:** DAG com retries, dependências e alertas.
+- [ ] **Etapa 5 — Escala:** benchmark com volume controlado e comparação de custo/tempo.
+- [ ] **Etapa 6 — Governança:** catálogo, lineage, ownership e controle de acesso.
+
+## Estrutura
 
 ```text
-               Fontes de Dados
-
-     APIs • ERP • CRM • Kafka • MongoDB
-
-                    │
-
-                    ▼
-
-            Camada de Ingestão
-
-                    │
-
-                    ▼
-
-      Validação dos Dados (Pydantic)
-
-                    │
-
-                    ▼
-
-      Processamento Distribuído (PySpark)
-
-                    │
-
-                    ▼
-
-         Data Lakehouse (Amazon S3)
-
-         Bronze → Silver → Gold
-
-                    │
-
-                    ▼
-
-          AWS Glue Data Catalog
-
-                    │
-
-                    ▼
-
-      Athena • Power BI • Machine Learning
-```
-
----
-
-# Tecnologias Utilizadas
-
-## Linguagens
-
-- Python
-- SQL
-
-## Processamento
-
-- Apache Spark
-- PySpark
-
-## Validação
-
-- Pydantic
-
-## Armazenamento
-
-- Amazon S3
-- Parquet
-- Delta Lake
-
-## Orquestração
-
-- Apache Airflow
-
-## Catálogo
-
-- AWS Glue Catalog
-
-## Mensageria
-
-- Apache Kafka
-
-## Segurança
-
-- AWS IAM
-- AWS KMS
-
-## Monitoramento
-
-- Amazon CloudWatch
-
----
-
-# Estrutura do Projeto
-
-```
-engenharia-de-dados/
-
-│
+.
 ├── README.md
-├── LICENSE
-├── .gitignore
-│
-├── docs/
-│   ├── Trabalho.pdf
-│   ├── Trabalho.docx
-│   └── Apresentacao.pdf
-│
-├── diagrams/
-│   ├── arquitetura-geral.png
-│   ├── arquitetura-aws.png
-│   ├── data-lakehouse.png
-│   ├── medallion.png
-│   ├── airflow.png
-│   └── pipeline.png
-│
-├── src/
-│   ├── ingestao/
-│   ├── validacao/
-│   ├── pyspark/
-│   ├── airflow/
-│   └── lakehouse/
-│
-├── sql/
-│
-├── examples/
-│
-└── images/
+└── docs/
+    ├── architecture.md
+    └── decisions/
+        └── 0001-batch-first.md
 ```
 
----
+## Como contribuir
 
-# Conteúdo do Trabalho
+Ao adicionar uma implementação, inclua:
 
-## Capítulo 1
+- código executável e dados sintéticos;
+- instruções de ambiente e execução;
+- testes automatizados;
+- diagrama atualizado;
+- limitações e decisões registradas;
+- evidência do que foi realmente executado.
 
-Introdução
+## Referências técnicas
 
-- Contextualização
-- Problema de Pesquisa
-- Objetivos
-- Justificativa
-
----
-
-## Capítulo 2
-
-Fundamentação Teórica
-
-- Engenharia de Dados
-- Big Data
-- ETL
-- ELT
-- Data Warehouse
-- Data Lake
-- Data Lakehouse
-- Apache Spark
-- PySpark
-- Apache Airflow
-- Governança
-- Data Quality
-- Data Lineage
+- [Apache Spark](https://spark.apache.org/docs/latest/)
+- [Apache Airflow](https://airflow.apache.org/docs/)
+- [Apache Kafka](https://kafka.apache.org/documentation/)
+- [Delta Lake](https://docs.delta.io/)
+- [Designing Data-Intensive Applications](https://dataintensive.net/)
 
 ---
 
-## Capítulo 3
-
-Metodologia
-
-- Pesquisa aplicada
-- Revisão bibliográfica
-- Estudo de caso
-- Arquitetura proposta
-
----
-
-## Capítulo 4
-
-Desenvolvimento
-
-- Ingestão
-- Validação
-- Processamento
-- Data Lakehouse
-- Governança
-- Segurança
-- Monitoramento
-
----
-
-## Capítulo 5
-
-Estudo de Caso
-
-Implementação de um pipeline completo para processamento de grandes volumes de dados em um ambiente corporativo.
-
----
-
-## Capítulo 6
-
-Resultados
-
-Análise dos benefícios da arquitetura proposta.
-
----
-
-## Capítulo 7
-
-Conclusões e Trabalhos Futuros.
-
----
-
-# Fluxo do Pipeline
-
-```text
-API
-
-↓
-
-Kafka
-
-↓
-
-Amazon S3
-
-↓
-
-Pydantic
-
-↓
-
-PySpark
-
-↓
-
-Delta Lake
-
-↓
-
-AWS Glue
-
-↓
-
-Athena
-
-↓
-
-Power BI
-```
-
----
-
-# Principais Conceitos Abordados
-
-- Engenharia de Dados
-- Data Engineering
-- Big Data
-- ETL
-- ELT
-- Data Lake
-- Data Warehouse
-- Data Lakehouse
-- Apache Spark
-- PySpark
-- Delta Lake
-- Apache Airflow
-- Apache Kafka
-- Python
-- SQL
-- Data Quality
-- Data Governance
-- Data Lineage
-- Observabilidade
-- Computação Distribuída
-- Processamento Paralelo
-- AWS
-- Amazon S3
-- AWS Glue
-- AWS IAM
-- AWS KMS
-
----
-
-# Melhorias Futuras
-
-- Implementação completa utilizando Docker Compose
-- Pipeline executável localmente
-- Integração com MinIO
-- Apache Spark Standalone
-- Apache Airflow
-- PostgreSQL
-- MongoDB
-- Apache Kafka
-- Dashboard Power BI
-- Dashboard Grafana
-- Testes automatizados
-- CI/CD utilizando GitHub Actions
-
----
-
-# Público-Alvo
-
-Este projeto é destinado a:
-
-- Engenheiros de Dados
-- Cientistas de Dados
-- Analistas de Dados
-- Desenvolvedores Backend
-- Arquitetos de Soluções
-- Estudantes de Engenharia de Software
-- Estudantes de Ciência da Computação
-- Profissionais interessados em Big Data
-
----
-
-# Referências
-
-- Martin Kleppmann – Designing Data-Intensive Applications
-- Ralph Kimball – The Data Warehouse Toolkit
-- Apache Spark Documentation
-- Apache Airflow Documentation
-- Delta Lake Documentation
-- AWS Documentation
-- Python Documentation
-
----
-
-# Licença
-
-Este projeto está disponibilizado para fins acadêmicos e educacionais.
-
-Caso deseje reutilizar parte do conteúdo, recomenda-se citar a fonte.
-
----
-
-# Autor
-
-**Alexandre Roberto**
-
-Engenheiro de Software | Engenheiro de Dados
-
-### Tecnologias
-
-- Python
-- Java
-- Spring Boot
-- SQL
-- PySpark
-- Apache Spark
-- AWS
-- Docker
-- ETL
-- Engenharia de Dados
-
----
-
-⭐ Se este projeto foi útil para você, deixe uma estrela no repositório.
+Este repositório é um estudo técnico independente. Tecnologias citadas no desenho são alternativas arquiteturais, não uma declaração de uso em produção.
